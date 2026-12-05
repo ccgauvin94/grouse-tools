@@ -1,0 +1,31 @@
+# Rootless podman quadlet for the one-process server.
+#
+# Put it on the same podman network as your goose server, so goose can reach it by the
+# container name; the extension URI is then http://grouse-tools:8770/mcp.
+#
+#   cp deploy/grouse-tools.container ~/.config/containers/systemd/
+#   systemctl --user daemon-reload && systemctl --user start grouse-tools
+#
+# Env comes from %h/grouse-tools.env — see .env.example.
+[Unit]
+Description=grouse-tools: grouse MCP extension (attachments, notify, threads, My Day)
+After=network-online.target
+
+[Container]
+Image=localhost/grouse-tools:latest
+ContainerName=grouse-tools
+# The network your goose server is on. Drop this line to use podman's default network,
+# in which case goose reaches it by IP rather than by name.
+Network=grouse.network
+PublishPort=127.0.0.1:8770:8770
+EnvironmentFile=%h/grouse-tools.env
+Volume=%h/grouse-tools/data:/data
+DropCapability=all
+NoNewPrivileges=true
+UserNS=keep-id
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

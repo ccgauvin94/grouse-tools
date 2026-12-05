@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Install grouse-tools in goose</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 3rem auto; padding: 0 1rem; }
+  code, input { font-family: ui-monospace, monospace; }
+  input { width: 100%; padding: .5rem; margin: .25rem 0 1rem; }
+  .btn { display:inline-block; padding:.75rem 1.25rem; background:#3584e4; color:#fff;
+         border-radius:.5rem; text-decoration:none; font-weight:600; }
+  .btn[aria-disabled="true"] { background:#888; pointer-events:none; }
+  .note { color:#555; font-size:.9rem; }
+  h2 { margin-top: 2.5rem; font-size: 1.15rem; }
+</style>
+</head>
+<body>
+<h1>Install grouse-tools</h1>
+<p>One extension, every grouse server-side tool: attachments, notify, threads and My&nbsp;Day.</p>
+
+<h2>One block, nothing to run (uvx)</h2>
+<p class="note">Installs the server into goose itself, from PyPI. No container, no URL, no files
+to place — <code>uvx</code> fetches and runs it. This is the shape to use on a laptop.</p>
+<p><a id="goUvx" class="btn" href="#">Add to goose</a></p>
+<p class="note">The tools that need a goose to talk to (push, thread notes) are configured by
+env; the file tools work with no configuration at all. One child per session — on a server
+with dozens of chats, use the HTTP server below instead.</p>
+
+<h2>From a server (recommended on a server)</h2>
+<label for="url">grouse-tools URL (its <code>/mcp</code> endpoint)</label>
+<input id="url" value="http://grouse-tools:8770/mcp" spellcheck="false">
+<p class="note">Must be reachable <em>from the goose server</em>, not from this browser. On the
+same podman network that is the container name; across hosts it needs a published port.</p>
+
+<p><a id="go" class="btn" href="#">Add to goose</a></p>
+<p class="note">One process for every session. The extension is added disabled-by-default if
+your goose asks for confirmation; enable it, then open a new chat (the tool list is frozen at
+session creation).</p>
+
+<h2>From a checkout (stdio)</h2>
+<label for="path">Path to <code>run_stdio.py</code></label>
+<input id="path" value="/opt/grouse-tools-mcp/run_stdio.py" spellcheck="false">
+<p class="note">Runs inside goose, so nothing has to be published. Desktop only accepts a stdio
+deeplink whose command is one of <code>cu</code>, <code>docker</code>, <code>jbang</code>,
+<code>npx</code>, <code>uvx</code>, <code>goose</code> — so a <code>python3</code> link is
+refused there. Write the block into <code>config.yaml</code> instead (the shape is in
+<code>run_stdio.py</code>'s docstring), or use the uvx link above.</p>
+
+<p><a id="goStdio" class="btn" href="#">Add to goose</a></p>
+
+<script>
+  function link(pairs) {
+    return 'goose://extension?' + pairs.map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
+  }
+  function wire(input, button, build) {
+    function refresh() {
+      const value = input.value.trim();
+      if (!value) { button.setAttribute('aria-disabled', 'true'); button.removeAttribute('href'); return; }
+      button.removeAttribute('aria-disabled');
+      button.href = build(value);
+    }
+    input.addEventListener('input', refresh);
+    refresh();
+  }
+
+  const common = [
+    ['name', 'grouse-tools'],
+    ['id', 'grouse-tools'],
+    ['description', 'Grouse: attachments, notify, threads and My Day'],
+    ['timeout', '300'],
+  ];
+
+  // The git form works today; once the package is on PyPI this becomes
+  // [['cmd', 'uvx'], ['arg', 'grouse-tools'], ...common].
+  document.getElementById('goUvx').href =
+    link([['cmd', 'uvx'], ['arg', '--from'],
+          ['arg', 'git+https://github.com/ccgauvin94/grouse-tools'],
+          ['arg', 'grouse-tools'], ...common]);
+
+  wire(document.getElementById('url'), document.getElementById('go'),
+       (url) => link([['url', url], ...common]));
+
+  wire(document.getElementById('path'), document.getElementById('goStdio'),
+       (path) => link([['cmd', 'python3'], ['arg', path], ...common]));
+</script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "grouse-tools"
+version = "0.1.0"
+description = "One goose MCP extension for every grouse server-side feature"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+dependencies = []          # stdlib only, by rule: no PyPI on the startup path
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: System :: Systems Administration",
+]
+
+[project.urls]
+Homepage = "https://github.com/ccgauvin94/grouse-tools"
+
+[project.scripts]
+grouse-tools = "grouse_tools.cli:stdio_main"
+grouse-tools-http = "grouse_tools.cli:http_main"
+
+# One wheel, both transports. `grouse-tools` (stdio) is what `uvx grouse-tools` runs; the
+# HTTP server is the same package with `grouse-tools-http`.
+[tool.hatch.build.targets.wheel]
+packages = ["src/grouse_tools"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"vendor/attachments_mcp" = "attachments_mcp"
+"vendor/notify_mcp.py" = "notify_mcp.py"
+"vendor/acp_client.py" = "acp_client.py"
+"src/mcp_http.py" = "mcp_http.py"
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/src",
+  "/vendor",
+  "/run_http.py",
+  "/run_stdio.py",
+  "/README.md",
+  "/LICENSE",
+]
