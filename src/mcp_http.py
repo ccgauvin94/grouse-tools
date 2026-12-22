@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The Streamable-HTTP transport these MCP servers share, and nothing else.
 
 WHY THIS EXISTS. An MCP `stdio` server is spawned BY A SESSION: every goose agent that
@@ -20,6 +19,14 @@ small enough to do honestly: POST carries one message (or a batch), the reply co
 `application/json`, notifications get `202`, and a GET asking for a server->client stream
 gets `405` because nothing here pushes.
 
+BIDIRECTIONAL TOOL CALLS. A server that opts in with `streaming_tools={...}` answers a
+`tools/call` for one of those names with a request-scoped `text/event-stream` instead. That
+is what lets a tool call `ctx.request("elicitation/create", ...)` mid-call: the request is
+written as an SSE `message` event, the client's JSON-RPC response arrives on a follow-up
+POST and is matched by id, and the tool's final response is written on the same SSE stream.
+This is MCP's form elicitation path (the client must negotiate the legacy 2025-11-25
+protocol; the 2026 stateless protocol does not carry server->client requests).
+
 Usage, from a server's own `serve_http.py`:
 
     from mcp_http import serve
@@ -27,9 +34,12 @@ Usage, from a server's own `serve_http.py`:
     serve(handle, name="my-server", version=VERSION, port=8772)
 """
 
+from __future__ import annotations
+
 import json
 import os
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # A tool call may carry base64 (attachments uploads 8 MiB at a time), so the cap is generous
@@ -39,7 +49,103 @@ MAX_BODY = int(os.environ.get("MCP_HTTP_MAX_BODY", str(128 * 1024 * 1024)))
 HEALTH_PATHS = ("/health", "/healthz", "/readyz")
 
 
-def make_handler(handle, name: str, version: str, log) -> type:
+class ClientRequestError(RuntimeError):
+    """The client answered a server->client request with a JSON-RPC error."""
+
+
+class ClientRequestTimeout(RuntimeError):
+    """The client did not answer a server->client request in time."""
+
+
+class _PendingClientRequest:
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.response: dict | None = None
+
+
+def _id_key(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+class _ServerState:
+    """State shared across one server's request threads (initialization + server requests)."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.pending: dict[str, _PendingClientRequest] = {}
+        self.next_request_id = 0
+        self.client_capabilities: dict = {}
+
+    def set_client_capabilities(self, initialize_params: dict) -> None:
+        capabilities = initialize_params.get("capabilities")
+        with self.lock:
+            self.client_capabilities = capabilities if isinstance(capabilities, dict) else {}
+
+    def supports_form_elicitation(self) -> bool:
+        with self.lock:
+            capabilities = self.client_capabilities
+        elicitation = capabilities.get("elicitation") if isinstance(capabilities, dict) else None
+        return isinstance(elicitation, dict) and "form" in elicitation
+
+    def remember_request(self, request_id: str) -> _PendingClientRequest:
+        pending = _PendingClientRequest()
+        with self.lock:
+            self.pending[_id_key(request_id)] = pending
+        return pending
+
+    def forget_request(self, request_id: str) -> None:
+        with self.lock:
+            self.pending.pop(_id_key(request_id), None)
+
+    def resolve_response(self, message: dict) -> bool:
+        with self.lock:
+            pending = self.pending.pop(_id_key(message.get("id")), None)
+        if pending is None:
+            return False
+        pending.response = message
+        pending.event.set()
+        return True
+
+
+class RequestContext:
+    """Per-request handle passed to `handle(msg, ctx)` for streaming tool calls."""
+
+    def __init__(self, state: _ServerState, emit, log) -> None:
+        self._state = state
+        self._emit = emit
+        self._log = log
+
+    def supports_form_elicitation(self) -> bool:
+        return self._state.supports_form_elicitation()
+
+    def request(self, method: str, params: dict, timeout: float = 320.0) -> dict:
+        """Send one server->client JSON-RPC request and wait for its result."""
+        with self._state.lock:
+            self._state.next_request_id += 1
+            request_id = f"grouse-{self._state.next_request_id}"
+        pending = self._state.remember_request(request_id)
+        self._log(f"server request {method} id={request_id} (waiting for client)")
+        try:
+            self._emit({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        except Exception:
+            self._state.forget_request(request_id)
+            raise
+        if not pending.event.wait(timeout):
+            self._state.forget_request(request_id)
+            raise ClientRequestTimeout(f"client did not answer {method} within {int(timeout)}s")
+        response = pending.response or {}
+        if "error" in response:
+            error = response.get("error") or {}
+            message = error.get("message") if isinstance(error, dict) else str(error)
+            raise ClientRequestError(message or f"client returned an error for {method}")
+        result = response.get("result")
+        return result if isinstance(result, dict) else {"value": result}
+
+
+def make_handler(handle, name: str, version: str, log, streaming_tools=frozenset()) -> type:
+    streaming_tools = frozenset(streaming_tools or ())
+    state = _ServerState()
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = f"{name}/{version}"
@@ -64,6 +170,46 @@ def make_handler(handle, name: str, version: str, log) -> type:
         def _reply(message) -> bytes:
             return json.dumps(message, separators=(",", ":")).encode()
 
+        def _is_streaming_tool_call(self, payload: dict) -> bool:
+            if payload.get("method") != "tools/call":
+                return False
+            params = payload.get("params")
+            if not isinstance(params, dict):
+                return False
+            return params.get("name") in streaming_tools
+
+        def _serve_streaming_tool_call(self, payload: dict) -> None:
+            msg_id = payload.get("id")
+            if msg_id is None:
+                self._send(202)
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            # No Content-Length: the stream closes when the handler returns.
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
+            def emit(message: dict) -> None:
+                data = json.dumps(message, separators=(",", ":"))
+                self.wfile.write(f"event: message\ndata: {data}\n\n".encode())
+                self.wfile.flush()
+
+            ctx = RequestContext(state, emit, log)
+            try:
+                reply = handle(payload, ctx)
+            except Exception as exc:  # noqa: BLE001 - the transport must answer something
+                log(f"streamed tools/call raised {type(exc).__name__}: {exc}")
+                reply = {"jsonrpc": "2.0", "id": msg_id,
+                         "error": {"code": -32603, "message": f"{type(exc).__name__}: {exc}"}}
+            try:
+                if reply is not None:
+                    emit(reply)
+            except (BrokenPipeError, ConnectionResetError):
+                log("sse stream closed by client before the final response")
+
         # -- routes --------------------------------------------------------
         def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler
             path = self.path.split("?")[0]
@@ -71,9 +217,9 @@ def make_handler(handle, name: str, version: str, log) -> type:
                 self._send(200, b"ok", "text/plain")
                 return
             if path in ("/mcp", "/"):
-                # A GET on /mcp asks for the server->client SSE stream. Nothing here pushes,
-                # so 405 is the honest answer (the spec allows it) rather than holding a
-                # socket open that will never carry a message.
+                # A GET on /mcp asks for the server->client SSE stream. Nothing here pushes
+                # outside a tool call, so 405 is the honest answer (the spec allows it) rather
+                # than holding a socket open that will never carry a message.
                 self._send(405, b'{"error":"no server-initiated stream"}')
                 return
             self._send(404, b'{"error":"not found"}')
@@ -117,6 +263,25 @@ def make_handler(handle, name: str, version: str, log) -> type:
             if not isinstance(payload, dict):
                 self._send(400, b'{"error":"expected a JSON-RPC object"}')
                 return
+
+            # A JSON-RPC response from the client answers a server->client request made
+            # during a streaming tool call (form elicitation). Never feed it to handle().
+            if "method" not in payload and ("result" in payload or "error" in payload):
+                if state.resolve_response(payload):
+                    self._send(202)
+                else:
+                    log(f"response for unknown server request id: {payload.get('id')!r}")
+                    self._send(202)
+                return
+
+            if payload.get("method") == "initialize":
+                params = payload.get("params")
+                state.set_client_capabilities(params if isinstance(params, dict) else {})
+
+            if self._is_streaming_tool_call(payload):
+                self._serve_streaming_tool_call(payload)
+                return
+
             reply = handle(payload)
             if reply is None:
                 self._send(202)  # a notification: accepted, never answered
@@ -134,6 +299,7 @@ def serve(
     host: str | None = None,
     port: int | None = None,
     log=None,
+    streaming_tools=frozenset(),
 ) -> None:
     """Run `handle` over Streamable HTTP until interrupted. Blocks."""
     if log is None:
@@ -145,7 +311,10 @@ def serve(
     port = port or int(os.environ.get("MCP_HTTP_PORT", "8770"))
 
     log(f"{name} {version} (streamable HTTP) on {host}:{port}")
-    server = ThreadingHTTPServer((host, port), make_handler(handle, name, version, log))
+    server = ThreadingHTTPServer(
+        (host, port),
+        make_handler(handle, name, version, log, streaming_tools=streaming_tools),
+    )
     server.daemon_threads = True
     try:
         server.serve_forever()

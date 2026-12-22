@@ -33,6 +33,13 @@ class Contract(unittest.TestCase):
         self.assertLessEqual({"notify", "thread_note"}, names)
         self.assertLessEqual({"compact_thread", "tidy_sessions", "purge_sessions"}, names)
 
+    def test_ask_user_is_part_of_the_contract(self):
+        names = {t["name"] for t in grouse_tools.TOOLS}
+        self.assertIn("ask_user", names)
+        tool = next(t for t in grouse_tools.TOOLS if t["name"] == "ask_user")
+        self.assertTrue(tool["annotations"]["readOnlyHint"])
+        self.assertLessEqual({"question", "options"}, set(tool["inputSchema"]["required"]))
+
     def test_starts_without_a_state_server(self):
         # A goose host with grouse but no assistant is legitimate: no URL, no crash, and no
         # state tools advertised.

@@ -83,6 +83,13 @@ is a coordinated client release, and `tests/test_contract.py` fails if one disap
 | files | `attachment_begin`, `attachment_chunk`, `attachment_commit`, `attachment_share`, `attachment_read`, `describe_image` | the phone uploads in chunks; the agent shares a file by path and the client pulls the bytes on demand |
 | notify | `notify`, `thread_note`, `compact_thread`, `tidy_sessions`, `purge_sessions` | a push to the phone; one line appended into a thread's own conversation; session housekeeping |
 | state | `state_items`, `state_item`, `state_close`, `state_snooze`, `state_react`, `state_sensitivity`, `state_sensitivity_preview`, `task_list`, `thread_sessions`, `thread_link`, `thread_timeline` | My Day's open loops and handovers, the thread map, an area's timeline (proxied to the state store) |
+| ask | `ask_user` | a 2–5 option clarifying question, rendered by the client through MCP form elicitation; returns the chosen label (or declined/cancelled) |
+
+`ask_user` is a server→client request mid-tool-call, so the HTTP transport answers that tool
+call with a request-scoped SSE stream (`streaming_tools={"ask_user"}` in `http_server.py`) and
+the stdio transport keeps reading stdin while the call waits on a worker thread. It requires an
+MCP client that negotiated the legacy `2025-11-25` protocol and advertised form elicitation;
+option descriptions are folded into option titles because goose's typed MCP schema drops them.
 
 `docs/TOOLS.md` has the per-tool shapes and the invariants behind them.
 
@@ -118,6 +125,7 @@ the merged name is a client change (the core currently asks for `assistantstate_
 
 ```
 src/grouse_tools/__init__.py   the front door: TOOLS, handle(), routing, state proxy
+src/grouse_tools/ask_user.py   the MCP elicitation question tool
 src/mcp_http.py                the stdlib Streamable-HTTP transport (no SDK, no pip)
 vendor/                        attachments_mcp + notify_mcp (a snapshot; scripts/sync-vendor.sh)
 run_http.py                    the entry point (one process, every session)

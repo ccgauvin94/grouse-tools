@@ -32,6 +32,19 @@ hardcoded; `GOOSE_PUSH_ENDPOINT` is a bootstrap only. Thread labels are slugs, n
 same way on every side (lowercase, `-`/`_` → `-`), because the map, the note key and the title
 all have to agree.
 
+## ask
+
+| tool | arguments | notes |
+|---|---|---|
+| `ask_user` | `question`, `options` (2–5 `{label, description?}`), optional `header` | renders an MCP form elicitation (`mode: form`), one titled `oneOf` string property `choice`; returns `The user chose: <label>`, declined/cancelled, or an error the model can fall back from |
+
+Invariants: the tool is annotated `readOnlyHint` so `smart_approve` does not prompt for
+permission before asking the question; the call's `_meta.agent-tool-call-request-id` is echoed
+on the elicitation request so goose can correlate it with the in-flight call; the client must
+have negotiated the legacy `2025-11-25` MCP protocol (server→client requests are not carried on
+the 2026 stateless protocol). Option descriptions are appended to option titles because goose's
+typed MCP schema keeps only `const` and `title`.
+
 ## state (proxied)
 
 | tool | arguments |

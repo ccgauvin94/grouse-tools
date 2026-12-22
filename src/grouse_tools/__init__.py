@@ -1,9 +1,10 @@
 """grouse-tools — every grouse server-side feature behind ONE MCP extension.
 
-One process, one URL, one `goose://extension` install. Three tool groups:
+One process, one URL, one `goose://extension` install. Four tool groups:
 
   files     attachment_begin/chunk/commit/share/read, describe_image   (in-process)
   notify    notify, thread_note, compact_thread, tidy_sessions, …     (in-process)
+  ask       ask_user (MCP form elicitation, mid-tool-call)             (in-process)
   state     state_*, task_*, thread_*                                  (proxied)
 
 WHAT IS *NOT* HERE, deliberately: scheduled recipes, personal-context stores, mail/calendar/
@@ -55,16 +56,19 @@ _default_paths()
 
 import attachments_mcp as _attachments  # noqa: E402  (env must be set first)
 import notify_mcp as _notify  # noqa: E402
+from . import ask_user as _ask_user  # noqa: E402
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 STATE_URL = os.environ.get("ASSISTANT_STATE_URL", "").rstrip("/")
 STATE_TOKEN = os.environ.get("ASSISTANT_STATE_TOKEN", "")
 
-_local_tools = list(_attachments.TOOLS) + list(_notify.TOOLS)
-_local_names = {t["name"] for t in _attachments.TOOLS} | {t["name"] for t in _notify.TOOLS}
-if {t["name"] for t in _attachments.TOOLS} & {t["name"] for t in _notify.TOOLS}:
-    raise RuntimeError("grouse-tools: attachment/notify tool name collision")
+_local_tools = list(_attachments.TOOLS) + list(_notify.TOOLS) + [_ask_user.TOOL]
+_local_names = ({t["name"] for t in _attachments.TOOLS}
+                | {t["name"] for t in _notify.TOOLS}
+                | {_ask_user.TOOL_NAME})
+if len(_local_names) != len(_local_tools):
+    raise RuntimeError("grouse-tools: local tool name collision")
 
 # Filled at startup from the state server's `tools/list`; empty when it is not configured or
 # does not answer, which is the honest state of the world (no store → no state tools).
@@ -113,7 +117,9 @@ def discover_state_tools() -> None:
 TOOLS = _local_tools + STATE_TOOLS
 
 
-def call_tool(name: str, arguments: dict) -> dict | None:
+def call_tool(name: str, arguments: dict, ctx=None, meta: dict | None = None) -> dict | None:
+    if name == _ask_user.TOOL_NAME:
+        return _ask_user.call_tool(arguments or {}, ctx=ctx, meta=meta)
     if name in _local_names:
         if name in {t["name"] for t in _attachments.TOOLS}:
             return _attachments.call_tool(name, arguments or {})
@@ -123,7 +129,7 @@ def call_tool(name: str, arguments: dict) -> dict | None:
     return None
 
 
-def handle(msg: dict) -> dict | None:
+def handle(msg: dict, ctx=None) -> dict | None:
     method, msg_id = msg.get("method"), msg.get("id")
     if msg_id is None:
         return None
@@ -139,7 +145,8 @@ def handle(msg: dict) -> dict | None:
         params = msg.get("params") or {}
         name = params.get("name", "")
         try:
-            result = call_tool(name, params.get("arguments") or {})
+            result = call_tool(name, params.get("arguments") or {}, ctx=ctx,
+                               meta=params.get("_meta") or {})
         except Exception as exc:  # noqa: BLE001 - the transport must answer something
             log(f"{name} raised {type(exc).__name__}: {exc}")
             result = _text(f"{type(exc).__name__}: {exc}", error=True)

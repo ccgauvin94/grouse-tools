@@ -22,4 +22,6 @@ def serve() -> None:
         version=VERSION,
         port=int(os.environ.get("GROUSE_TOOLS_HTTP_PORT", "8770")),
         log=log,
+        # ask_user answers with an SSE stream so it can elicit mid-tool-call.
+        streaming_tools={"ask_user"},
     )
